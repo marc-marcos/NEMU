@@ -864,6 +864,18 @@ def_EHelper(vclmulh) {
 }
 #endif // CONFIG_RV_ZVBC
 
+#ifdef CONFIG_RV_ZVKG
+def_EHelper(vghsh) {
+  if (vtype->vsew != 2) longjmp_exception(EX_II);
+  ARITH(VGHSH, UNSIGNED)
+}
+
+def_EHelper(vgmul) {
+  if (vtype->vsew != 2) longjmp_exception(EX_II);
+  ARITH(VGMUL, UNSIGNED)
+}
+#endif // CONFIG_RV_ZVKG
+
 def_EHelper(vmadd) {
   ARITH(MADD, SIGNED)
 }

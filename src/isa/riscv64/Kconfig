@@ -83,7 +83,11 @@ config RVK
   default y
 
 config RV_ZVBC
-  bool "RISC-V Vector Carry-less Multiplication v1.0"
+  bool "RISC-V Vector Carry-less Multiplication (Zvbc) Extension v1.0"
+  default y
+
+config RV_ZVKG
+  bool "RISC-V Vector GCM/GMAC (Zvkg) Extension v1.0"
   default y
 
 config RV_ZICOND
