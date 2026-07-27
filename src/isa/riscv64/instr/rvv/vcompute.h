@@ -892,6 +892,16 @@ def_EHelper(vaesdf) {
   ARITH(VAESDF, UNSIGNED)
 }
 
+def_EHelper(vaeskf1) {
+  if (vtype->vsew != 2) longjmp_exception(EX_II);
+  ARITH(VAESKF1, UNSIGNED)
+}
+
+def_EHelper(vaeskf2) {
+  if (vtype->vsew != 2) longjmp_exception(EX_II);
+  ARITH(VAESKF2, UNSIGNED)
+}
+
 #endif // CONFIG_RV_ZVKNED
 
 def_EHelper(vmadd) {

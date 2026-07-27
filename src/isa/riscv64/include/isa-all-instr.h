@@ -241,8 +241,8 @@
 
 #ifdef CONFIG_RV_ZVKNED
 #define ZVKNED_INSTR_BINARY(f) \
-  f(vaesz) f(vaesef) f(vaesem) f(vaesdf) \ // TODO Marc: I am not sure where to include vaeskf1 and vaeskf2
-  f(vaesdm)
+  f(vaesz) f(vaesef) f(vaesem) f(vaesdf) \
+  f(vaesdm) f(vaeskf1) f(vaeskf2)
 #else
 #define ZVKNED_INSTR_BINARY(f)
 #endif // CONFIG_RV_ZVKNED
