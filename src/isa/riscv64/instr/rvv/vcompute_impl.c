@@ -982,6 +982,17 @@ void arithmetic_instr(int opcode, int is_signed, int widening, int narrow, int d
       case VCLMULH :
         *s1 = _rv_clmulh(*s0, *s1);
         break;
+      case VAESZ:
+        get_vreg(id_dest->reg, idx, s2, vtype->vsew, vtype->vlmul, 0, 1);
+        break;
+      case VAESEF:
+        break;
+      case VAESEM:
+        break;
+      case VAESDF:
+        break;
+      case VAESDM:
+        break;
     }
     update_vcsr();
     // store to vrf

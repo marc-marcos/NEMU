@@ -864,6 +864,36 @@ def_EHelper(vclmulh) {
 }
 #endif // CONFIG_RV_ZVBC
 
+#ifdef CONFIG_RV_ZVKNED
+
+def_EHelper(vaesz) {
+  // s->src_vmode = SRC_V;
+  if (vtype->vsew != 2) longjmp_exception(EX_II);
+  ARITH(VAESZ, UNSIGNED)
+}
+
+def_EHelper(vaesef) {
+  if (vtype->vsew != 2) longjmp_exception(EX_II);
+  ARITH(VAESEF, UNSIGNED)
+}
+
+def_EHelper(vaesem) {
+  if (vtype->vsew != 2) longjmp_exception(EX_II);
+  ARITH(VAESEM, UNSIGNED)
+}
+
+def_EHelper(vaesdm) {
+  if (vtype->vsew != 2) longjmp_exception(EX_II);
+  ARITH(VAESDM, UNSIGNED)
+}
+
+def_EHelper(vaesdf) {
+  if (vtype->vsew != 2) longjmp_exception(EX_II);
+  ARITH(VAESDF, UNSIGNED)
+}
+
+#endif // CONFIG_RV_ZVKNED
+
 def_EHelper(vmadd) {
   ARITH(MADD, SIGNED)
 }
