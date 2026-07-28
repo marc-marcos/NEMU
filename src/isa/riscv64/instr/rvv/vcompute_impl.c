@@ -536,8 +536,13 @@ static inline void aes_mixcolumns(uint32_t state[4], bool inverse) {
 }
 
 static inline void aes_addroundkey(uint32_t state[4], const uint32_t rk[4]) {
+  printf("Before: AES AddRoundKey: %08x %08x %08x %08x\n", state[0], state[1], state[2], state[3]);
+  printf("Before: AES AddRoundKey: %08x %08x %08x %08x\n", rk[0], rk[1], rk[2], rk[3]);
+
   for (int c = 0; c < 4; c++)
     state[c] ^= rk[c];
+
+  printf("After: AES AddRoundKey: %08x %08x %08x %08x\n", state[0], state[1], state[2], state[3]);
 }
 
 #endif // CONFIG_RV_ZVKNED
@@ -1114,62 +1119,54 @@ void vaes_exec(vaes_op_t op, Decode *s) {
       if (all_masked) continue;
     }
 
-    // Determine .vs vs .vv: funct6 bit 0 = 1 means .vs (scalar vs2)
     bool is_vs = (s->isa.instr.v_opv.v_funct6 & 1)
                  && (op != VAES_OP_VAESKF1 && op != VAES_OP_VAESKF2);
 
-    // Read state and round key — source depends on op:
-    // vaes* round ops:  state=vd (block being encrypted), rk=vs2 (round key)
-    // vaeskf1:          state=vs2 (current round key), no rk (uses rnum)
-    // vaeskf2:          state=vd (K[i-1] prev key), rk=vs2 (K[i] curr key)
     uint32_t state[4], rk[4];
 
     if (op == VAES_OP_VAESKF1) {
-      // state = vs2 (current round key K[i])
       for (int k = 0; k < 4; k++) {
         get_vreg(id_src2->reg, base + k, s0, vtype->vsew, vtype->vlmul, 0, 1);
         state[k] = (uint32_t)*s0;
       }
     } else if (op == VAES_OP_VAESKF2) {
-      // state = vd (previous round key K[i-1])
       for (int k = 0; k < 4; k++) {
         get_vreg(id_dest->reg, base + k, s0, vtype->vsew, vtype->vlmul, 0, 1);
         state[k] = (uint32_t)*s0;
       }
-      // rk = vs2 (current round key K[i], last word used for RotWord/SubWord)
       for (int k = 0; k < 4; k++) {
         get_vreg(id_src2->reg, base + k, s1, vtype->vsew, vtype->vlmul, 0, 1);
         rk[k] = (uint32_t)*s1;
       }
     } else {
-      // vaes* round ops: state = vd (block to encrypt/decrypt)
       for (int k = 0; k < 4; k++) {
         get_vreg(id_dest->reg, base + k, s0, vtype->vsew, vtype->vlmul, 0, 1);
         state[k] = (uint32_t)*s0;
       }
-      // rk = vs2 (round key), .vs broadcasts vs2[0]
       for (int k = 0; k < 4; k++) {
-        get_vreg(id_src2->reg, is_vs ? 0 : base + k, s1, vtype->vsew, vtype->vlmul, 0, 1);
+        get_vreg(id_src2->reg, is_vs ? k : base + k, s1, vtype->vsew, vtype->vlmul, 0, 1);
         rk[k] = (uint32_t)*s1;
       }
     }
 
-    // Apply AES operation
     switch (op) {
       case VAES_OP_VAESZ:
-        // Round 0: just XOR state with round key
+        // just XOR state with round key
+        printf("VAES_OP_VAESZ\n");
         aes_addroundkey(state, rk);
         break;
 
       case VAES_OP_VAESEF:
-        // Encrypt final round: ShiftRows + SubBytes + AddRoundKey (no MixColumns)
+        // ShiftRows + SubBytes + AddRoundKey
+        printf("VAES_OP_VAESEF\n");
         aes_shiftrows(state);
         aes_subbytes(state, true);
         aes_addroundkey(state, rk);
         break;
 
       case VAES_OP_VAESEM:
-        // Encrypt middle round: ShiftRows + SubBytes + MixColumns + AddRoundKey
+        // ShiftRows + SubBytes + MixColumns + AddRoundKey
+        printf("VAES_OP_VAESEM\n");
         aes_shiftrows(state);
         aes_subbytes(state, true);
         aes_mixcolumns(state, false);
@@ -1177,7 +1174,8 @@ void vaes_exec(vaes_op_t op, Decode *s) {
         break;
 
       case VAES_OP_VAESDF: {
-        // Decrypt final round: InvShiftRows + InvSubBytes + AddRoundKey (no InvMixColumns)
+        // InvShiftRows + InvSubBytes + AddRoundKey
+        printf("VAES_OP_VAESDF\n");
         aes_invshiftrows(state);
         aes_subbytes(state, false);
         aes_addroundkey(state, rk);
@@ -1185,8 +1183,8 @@ void vaes_exec(vaes_op_t op, Decode *s) {
       }
 
       case VAES_OP_VAESDM:
-        // Decrypt middle round: InvShiftRows + InvSubBytes + AddRoundKey + InvMixColumns
-        // Note: AddRoundKey BEFORE InvMixColumns (Equivalent Inverse Cipher, FIPS-197 §5.3.5)
+        // InvShiftRows + InvSubBytes + AddRoundKey + InvMixColumns
+        printf("VAES_OP_VAESDM\n");
         aes_invshiftrows(state);
         aes_subbytes(state, false);
         aes_addroundkey(state, rk);
@@ -1194,9 +1192,7 @@ void vaes_exec(vaes_op_t op, Decode *s) {
         break;
 
       case VAES_OP_VAESKF1: {
-        // AES-128 Forward KeySchedule
-        // rnum in uimm[3:0], valid range 1..10
-        // Out-of-range: if rnum==0 or >10, invert bit 3
+        printf("VAES_OP_VAESKF1\n");
         static const uint8_t rcon[10] = {
           0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36
         };
@@ -1207,17 +1203,13 @@ void vaes_exec(vaes_op_t op, Decode *s) {
         uint8_t rcon_idx = rnd - 1;
 
         uint32_t tmp = state[3];
-        // RotWord: rotate right by 8
         tmp = (tmp >> 8) | (tmp << 24);
-        // SubWord
         tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
               ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
               ((uint32_t)AES_ENC_SBOX[(tmp >> 16) & 0xFF] << 16) |
               ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
-        // XOR with rcon
         tmp ^= rcon[rcon_idx];
 
-        // Generate next round key: K[i+1] from K[i] (state)
         uint32_t new_rk[4];
         new_rk[0] = state[0] ^ tmp;
         new_rk[1] = state[1] ^ new_rk[0];
@@ -1228,10 +1220,7 @@ void vaes_exec(vaes_op_t op, Decode *s) {
       }
 
       case VAES_OP_VAESKF2: {
-        // AES-256 Forward KeySchedule
-        // rnum in uimm[3:0], valid range 2..14
-        // state[] = K[i-1] (from vd), rk[] = K[i] (from vs2)
-        // Out-of-range: if rnum<2 or >14, invert bit 3
+        printf("VAES_OP_VAESKF2\n");
         static const uint8_t rcon256[7] = {
           0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
         };
@@ -1241,9 +1230,8 @@ void vaes_exec(vaes_op_t op, Decode *s) {
         }
         bool is_even = (rnd & 1) == 0;
 
-        uint32_t tmp = rk[3];  // last word of CURRENT key K[i]
+        uint32_t tmp = rk[3];
         if (is_even) {
-          // Even round: RotWord + SubWord + rcon
           tmp = (tmp >> 8) | (tmp << 24);
           tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
@@ -1258,7 +1246,6 @@ void vaes_exec(vaes_op_t op, Decode *s) {
                 ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
         }
 
-        // Generate next round key: XOR chain from K[i-1] (state)
         uint32_t new_rk[4];
         new_rk[0] = state[0] ^ tmp;
         new_rk[1] = state[1] ^ new_rk[0];
@@ -1269,9 +1256,7 @@ void vaes_exec(vaes_op_t op, Decode *s) {
       }
     }
 
-    // Write result back to vd (4 × 32-bit columns)
     for (int k = 0; k < 4; k++) {
-      // Handle per-element masking (spec says always unmasked, but handle gracefully)
       if (s->vm == 0 && get_mask(0, base + k) == 0) {
         if (RVV_AGNOSTIC && vtype->vma) {
           *s1 = (uint64_t)-1;
@@ -1284,7 +1269,6 @@ void vaes_exec(vaes_op_t op, Decode *s) {
     }
   }
 
-  // Agnostic tail handling
   if (RVV_AGNOSTIC && vtype->vta) {
     int vlmax_tail = get_vlen_max(vtype->vsew, vtype->vlmul, 0);
     for (int idx = egroups * 4; idx < vlmax_tail; idx++) {
@@ -1299,10 +1283,6 @@ void vaes_exec(vaes_op_t op, Decode *s) {
 
 #endif // CONFIG_RV_ZVKNED
 
-/**
- * this function only handle vrgather and vslide instruction, other instructions are handled in arithmetic_instr
- * because the illegal instruction exception is handled in vcompute.h for vrgather and vslide instruction
- */
 void permutaion_instr(int opcode, Decode *s) {
   check_vstart_exception(s);
   if(check_vstart_ignore(s)) return;
