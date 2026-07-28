@@ -867,42 +867,41 @@ def_EHelper(vclmulh) {
 #ifdef CONFIG_RV_ZVKNED
 
 def_EHelper(vaesz) {
-  // s->src_vmode = SRC_V;
   if (vtype->vsew != 2) longjmp_exception(EX_II);
-  ARITH(VAESZ, UNSIGNED)
+  vaes_exec(VAES_OP_VAESZ, s);
 }
 
 def_EHelper(vaesef) {
   if (vtype->vsew != 2) longjmp_exception(EX_II);
-  ARITH(VAESEF, UNSIGNED)
+  vaes_exec(VAES_OP_VAESEF, s);
 }
 
 def_EHelper(vaesem) {
   if (vtype->vsew != 2) longjmp_exception(EX_II);
-  ARITH(VAESEM, UNSIGNED)
+  vaes_exec(VAES_OP_VAESEM, s);
 }
 
 def_EHelper(vaesdm) {
   if (vtype->vsew != 2) longjmp_exception(EX_II);
-  ARITH(VAESDM, UNSIGNED)
+  vaes_exec(VAES_OP_VAESDM, s);
 }
 
 def_EHelper(vaesdf) {
   if (vtype->vsew != 2) longjmp_exception(EX_II);
-  ARITH(VAESDF, UNSIGNED)
+  vaes_exec(VAES_OP_VAESDF, s);
 }
 
 def_EHelper(vaeskf1) {
   if (vtype->vsew != 2) longjmp_exception(EX_II);
-  ARITH(VAESKF1, UNSIGNED)
+  vaes_exec(VAES_OP_VAESKF1, s);
 }
 
 def_EHelper(vaeskf2) {
   if (vtype->vsew != 2) longjmp_exception(EX_II);
-  ARITH(VAESKF2, UNSIGNED)
+  vaes_exec(VAES_OP_VAESKF2, s);
 }
 
-#endif // CONFIG_RV_ZVKNED
+#endif
 
 def_EHelper(vmadd) {
   ARITH(MADD, SIGNED)

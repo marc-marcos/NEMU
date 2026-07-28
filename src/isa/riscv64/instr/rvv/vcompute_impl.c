@@ -24,6 +24,7 @@
 #include "vcommon.h"
 
 #include "../rvb/rvintrin.h" // For the Zvbc clmul function reutilization
+#include "../rvk/aes_common.h"
 
 #undef s0
 #undef s1
@@ -480,6 +481,66 @@ void vector_slide_check(Decode *s, bool is_over) {
     }
   }
 }
+
+#ifdef CONFIG_RV_ZVKNED
+
+static inline void aes_subbytes(uint32_t state[4], bool encrypt) {
+  const uint8_t *sbox = encrypt ? AES_ENC_SBOX : AES_DEC_SBOX;
+  for (int c = 0; c < 4; c++) {
+    uint32_t col = state[c];
+    state[c] = ((uint32_t)sbox[(col >>  0) & 0xFF] <<  0) |
+               ((uint32_t)sbox[(col >>  8) & 0xFF] <<  8) |
+               ((uint32_t)sbox[(col >> 16) & 0xFF] << 16) |
+               ((uint32_t)sbox[(col >> 24) & 0xFF] << 24);
+  }
+}
+
+static inline void aes_shiftrows(uint32_t state[4]) {
+  uint8_t b[4][4];
+  for (int c = 0; c < 4; c++)
+    for (int r = 0; r < 4; r++)
+      b[r][c] = (state[c] >> (8*r)) & 0xFF;
+
+  uint8_t tmp;
+  tmp = b[1][0]; b[1][0] = b[1][1]; b[1][1] = b[1][2]; b[1][2] = b[1][3]; b[1][3] = tmp;
+  tmp = b[2][0]; b[2][0] = b[2][2]; b[2][2] = tmp;
+  tmp = b[2][1]; b[2][1] = b[2][3]; b[2][3] = tmp;
+  tmp = b[3][3]; b[3][3] = b[3][2]; b[3][2] = b[3][1]; b[3][1] = b[3][0]; b[3][0] = tmp;
+
+  for (int c = 0; c < 4; c++)
+    state[c] = ((uint32_t)b[0][c] <<  0) | ((uint32_t)b[1][c] <<  8) |
+               ((uint32_t)b[2][c] << 16) | ((uint32_t)b[3][c] << 24);
+}
+
+static inline void aes_invshiftrows(uint32_t state[4]) {
+  uint8_t b[4][4];
+  for (int c = 0; c < 4; c++)
+    for (int r = 0; r < 4; r++)
+      b[r][c] = (state[c] >> (8*r)) & 0xFF;
+
+  uint8_t tmp;
+  tmp = b[1][3]; b[1][3] = b[1][2]; b[1][2] = b[1][1]; b[1][1] = b[1][0]; b[1][0] = tmp;
+  tmp = b[2][0]; b[2][0] = b[2][2]; b[2][2] = tmp;
+  tmp = b[2][1]; b[2][1] = b[2][3]; b[2][3] = tmp;
+  tmp = b[3][0]; b[3][0] = b[3][1]; b[3][1] = b[3][2]; b[3][2] = b[3][3]; b[3][3] = tmp;
+
+  for (int c = 0; c < 4; c++)
+    state[c] = ((uint32_t)b[0][c] <<  0) | ((uint32_t)b[1][c] <<  8) |
+               ((uint32_t)b[2][c] << 16) | ((uint32_t)b[3][c] << 24);
+}
+
+static inline void aes_mixcolumns(uint32_t state[4], bool inverse) {
+  for (int c = 0; c < 4; c++) {
+    state[c] = inverse ? AES_INVMIXCOLUMN(state[c]) : AES_MIXCOLUMN(state[c]);
+  }
+}
+
+static inline void aes_addroundkey(uint32_t state[4], const uint32_t rk[4]) {
+  for (int c = 0; c < 4; c++)
+    state[c] ^= rk[c];
+}
+
+#endif // CONFIG_RV_ZVKNED
 
 void arithmetic_instr(int opcode, int is_signed, int widening, int narrow, int dest_mask, Decode *s) {
   require_vector(true);
@@ -982,16 +1043,7 @@ void arithmetic_instr(int opcode, int is_signed, int widening, int narrow, int d
       case VCLMULH :
         *s1 = _rv_clmulh(*s0, *s1);
         break;
-      case VAESZ:
-      case VAESEF:
-      case VAESEM:
-      case VAESDF:
-      case VAESDM:
-      case VAESKF1:
-      case VAESKF2:
-        // TODO: Implement AES round operations — currently passthrough
-        *s1 = *s0;
-        break;
+
     }
     update_vcsr();
     // store to vrf
@@ -1022,6 +1074,230 @@ void arithmetic_instr(int opcode, int is_signed, int widening, int narrow, int d
   vcsr_write(IDXVSTART, s0);
   vp_set_dirty();
 }
+
+#ifdef CONFIG_RV_ZVKNED
+
+void vaes_exec(vaes_op_t op, Decode *s) {
+  require_vector(true);
+  // SEW=32 check already done in EHelper
+
+  // For vaeskf1/vaeskf2, rnum is encoded in vs1 field bits
+  uint8_t rnum = 0;
+  if (op == VAES_OP_VAESKF1 || op == VAES_OP_VAESKF2) {
+    rnum = s->isa.instr.v_opv.v_vs1 & 0xF;
+  }
+
+  double vflmul = compute_vflmul();
+  require_aligned(id_dest->reg, vflmul);
+  require_aligned(id_src2->reg, vflmul);
+  // For .vv variants (and vaeskf*), need vs1 aligned too
+  // .vs uses only element 0 of vs2 so it's a scalar broadcast
+
+  check_vstart_exception(s);
+  if (check_vstart_ignore(s)) {
+    vp_set_dirty();
+    return;
+  }
+
+  // Process elements in groups of 4 (EGS=4, EGW=128)
+  int egroups = vl->val / 4;  // Number of 128-bit groups
+
+  for (int g = vstart->val / 4; g < egroups; g++) {
+    int base = g * 4;
+
+    // Check mask for all 4 elements in the group
+    bool all_masked = true;
+    if (s->vm == 0) {
+      for (int k = 0; k < 4; k++) {
+        if (get_mask(0, base + k)) { all_masked = false; break; }
+      }
+      if (all_masked) continue;
+    }
+
+    // Determine .vs vs .vv: funct6 bit 0 = 1 means .vs (scalar vs2)
+    bool is_vs = (s->isa.instr.v_opv.v_funct6 & 1)
+                 && (op != VAES_OP_VAESKF1 && op != VAES_OP_VAESKF2);
+
+    // Read state and round key — source depends on op:
+    // vaes* round ops:  state=vd (block being encrypted), rk=vs2 (round key)
+    // vaeskf1:          state=vs2 (current round key), no rk (uses rnum)
+    // vaeskf2:          state=vd (K[i-1] prev key), rk=vs2 (K[i] curr key)
+    uint32_t state[4], rk[4];
+
+    if (op == VAES_OP_VAESKF1) {
+      // state = vs2 (current round key K[i])
+      for (int k = 0; k < 4; k++) {
+        get_vreg(id_src2->reg, base + k, s0, vtype->vsew, vtype->vlmul, 0, 1);
+        state[k] = (uint32_t)*s0;
+      }
+    } else if (op == VAES_OP_VAESKF2) {
+      // state = vd (previous round key K[i-1])
+      for (int k = 0; k < 4; k++) {
+        get_vreg(id_dest->reg, base + k, s0, vtype->vsew, vtype->vlmul, 0, 1);
+        state[k] = (uint32_t)*s0;
+      }
+      // rk = vs2 (current round key K[i], last word used for RotWord/SubWord)
+      for (int k = 0; k < 4; k++) {
+        get_vreg(id_src2->reg, base + k, s1, vtype->vsew, vtype->vlmul, 0, 1);
+        rk[k] = (uint32_t)*s1;
+      }
+    } else {
+      // vaes* round ops: state = vd (block to encrypt/decrypt)
+      for (int k = 0; k < 4; k++) {
+        get_vreg(id_dest->reg, base + k, s0, vtype->vsew, vtype->vlmul, 0, 1);
+        state[k] = (uint32_t)*s0;
+      }
+      // rk = vs2 (round key), .vs broadcasts vs2[0]
+      for (int k = 0; k < 4; k++) {
+        get_vreg(id_src2->reg, is_vs ? 0 : base + k, s1, vtype->vsew, vtype->vlmul, 0, 1);
+        rk[k] = (uint32_t)*s1;
+      }
+    }
+
+    // Apply AES operation
+    switch (op) {
+      case VAES_OP_VAESZ:
+        // Round 0: just XOR state with round key
+        aes_addroundkey(state, rk);
+        break;
+
+      case VAES_OP_VAESEF:
+        // Encrypt final round: ShiftRows + SubBytes + AddRoundKey (no MixColumns)
+        aes_shiftrows(state);
+        aes_subbytes(state, true);
+        aes_addroundkey(state, rk);
+        break;
+
+      case VAES_OP_VAESEM:
+        // Encrypt middle round: ShiftRows + SubBytes + MixColumns + AddRoundKey
+        aes_shiftrows(state);
+        aes_subbytes(state, true);
+        aes_mixcolumns(state, false);
+        aes_addroundkey(state, rk);
+        break;
+
+      case VAES_OP_VAESDF: {
+        // Decrypt final round: InvShiftRows + InvSubBytes + AddRoundKey (no InvMixColumns)
+        aes_invshiftrows(state);
+        aes_subbytes(state, false);
+        aes_addroundkey(state, rk);
+        break;
+      }
+
+      case VAES_OP_VAESDM:
+        // Decrypt middle round: InvShiftRows + InvSubBytes + AddRoundKey + InvMixColumns
+        // Note: AddRoundKey BEFORE InvMixColumns (Equivalent Inverse Cipher, FIPS-197 §5.3.5)
+        aes_invshiftrows(state);
+        aes_subbytes(state, false);
+        aes_addroundkey(state, rk);
+        aes_mixcolumns(state, true);
+        break;
+
+      case VAES_OP_VAESKF1: {
+        // AES-128 Forward KeySchedule
+        // rnum in uimm[3:0], valid range 1..10
+        // Out-of-range: if rnum==0 or >10, invert bit 3
+        static const uint8_t rcon[10] = {
+          0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36
+        };
+        uint8_t rnd = rnum;
+        if (rnd == 0 || rnd > 10) {
+          rnd ^= 0x8;  // invert bit 3 per spec
+        }
+        uint8_t rcon_idx = rnd - 1;
+
+        uint32_t tmp = state[3];
+        // RotWord: rotate right by 8
+        tmp = (tmp >> 8) | (tmp << 24);
+        // SubWord
+        tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
+              ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
+              ((uint32_t)AES_ENC_SBOX[(tmp >> 16) & 0xFF] << 16) |
+              ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
+        // XOR with rcon
+        tmp ^= rcon[rcon_idx];
+
+        // Generate next round key: K[i+1] from K[i] (state)
+        uint32_t new_rk[4];
+        new_rk[0] = state[0] ^ tmp;
+        new_rk[1] = state[1] ^ new_rk[0];
+        new_rk[2] = state[2] ^ new_rk[1];
+        new_rk[3] = state[3] ^ new_rk[2];
+        for (int k = 0; k < 4; k++) state[k] = new_rk[k];
+        break;
+      }
+
+      case VAES_OP_VAESKF2: {
+        // AES-256 Forward KeySchedule
+        // rnum in uimm[3:0], valid range 2..14
+        // state[] = K[i-1] (from vd), rk[] = K[i] (from vs2)
+        // Out-of-range: if rnum<2 or >14, invert bit 3
+        static const uint8_t rcon256[7] = {
+          0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
+        };
+        uint8_t rnd = rnum;
+        if (rnd < 2 || rnd > 14) {
+          rnd ^= 0x8;
+        }
+        bool is_even = (rnd & 1) == 0;
+
+        uint32_t tmp = rk[3];  // last word of CURRENT key K[i]
+        if (is_even) {
+          // Even round: RotWord + SubWord + rcon
+          tmp = (tmp >> 8) | (tmp << 24);
+          tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
+                ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
+                ((uint32_t)AES_ENC_SBOX[(tmp >> 16) & 0xFF] << 16) |
+                ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
+          tmp ^= rcon256[(rnd >> 1) - 1];
+        } else {
+          // Odd round: SubWord only (no RotWord, no rcon)
+          tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
+                ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
+                ((uint32_t)AES_ENC_SBOX[(tmp >> 16) & 0xFF] << 16) |
+                ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
+        }
+
+        // Generate next round key: XOR chain from K[i-1] (state)
+        uint32_t new_rk[4];
+        new_rk[0] = state[0] ^ tmp;
+        new_rk[1] = state[1] ^ new_rk[0];
+        new_rk[2] = state[2] ^ new_rk[1];
+        new_rk[3] = state[3] ^ new_rk[2];
+        for (int k = 0; k < 4; k++) state[k] = new_rk[k];
+        break;
+      }
+    }
+
+    // Write result back to vd (4 × 32-bit columns)
+    for (int k = 0; k < 4; k++) {
+      // Handle per-element masking (spec says always unmasked, but handle gracefully)
+      if (s->vm == 0 && get_mask(0, base + k) == 0) {
+        if (RVV_AGNOSTIC && vtype->vma) {
+          *s1 = (uint64_t)-1;
+          set_vreg(id_dest->reg, base + k, *s1, vtype->vsew, vtype->vlmul, 1);
+        }
+        continue;
+      }
+      *s1 = state[k];
+      set_vreg(id_dest->reg, base + k, *s1, vtype->vsew, vtype->vlmul, 1);
+    }
+  }
+
+  // Agnostic tail handling
+  if (RVV_AGNOSTIC && vtype->vta) {
+    int vlmax_tail = get_vlen_max(vtype->vsew, vtype->vlmul, 0);
+    for (int idx = egroups * 4; idx < vlmax_tail; idx++) {
+      *s1 = (uint64_t)-1;
+      set_vreg(id_dest->reg, idx, *s1, vtype->vsew, vtype->vlmul, 1);
+    }
+  }
+
+  vstart->val = 0;
+  vp_set_dirty();
+}
+
+#endif // CONFIG_RV_ZVKNED
 
 /**
  * this function only handle vrgather and vslide instruction, other instructions are handled in arithmetic_instr

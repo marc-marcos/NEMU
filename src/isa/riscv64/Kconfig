@@ -88,6 +88,7 @@ config RV_ZVBC
 
 config RV_ZVKNED
   bool "RISC-V Vector AES Block Cipher Vector Extension v1.0"
+  depends on RVK
   default y
 
 config RV_ZICOND
