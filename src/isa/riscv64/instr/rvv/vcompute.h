@@ -892,7 +892,9 @@ def_EHelper(vaesdf) {
 }
 
 def_EHelper(vaeskf1) {
+  printf("DEBUG: before sew check: %0x\n", vtype->vsew);
   if (vtype->vsew != 2) longjmp_exception(EX_II);
+  printf("AFTER: before sew check\n");
   vaes_exec(VAES_OP_VAESKF1, s);
 }
 

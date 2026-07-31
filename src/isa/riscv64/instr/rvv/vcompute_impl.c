@@ -1083,6 +1083,7 @@ void arithmetic_instr(int opcode, int is_signed, int widening, int narrow, int d
 #ifdef CONFIG_RV_ZVKNED
 
 void vaes_exec(vaes_op_t op, Decode *s) {
+  printf("DEBUG, vaes exec\n");
   require_vector(true);
   // SEW=32 check already done in EHelper
 
@@ -1220,38 +1221,39 @@ void vaes_exec(vaes_op_t op, Decode *s) {
       }
 
       case VAES_OP_VAESKF2: {
+        /*
         printf("VAES_OP_VAESKF2\n");
-        static const uint8_t rcon256[7] = {
-          0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
+        static const uint8_t rcon[10] = {
+          0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36
         };
-        uint8_t rnd = rnum;
-        if (rnd < 2 || rnd > 14) {
-          rnd ^= 0x8;
-        }
-        bool is_even = (rnd & 1) == 0;
+        uint8_t rnd = rnum & 0b1111 // take only 4 lsb
 
-        uint32_t tmp = rk[3];
-        if (is_even) {
+        if (rnd < 2 || rnd > 14) {
+          rnd ^= 0x8;  // invert bit 3 per spec
+        }
+
+        uint8_t rcon_idx = (rnd / 2) - 1;
+
+        if (rnd % 2 == 0) {
+          // todo
+        } else {
+          uint32_t tmp = state[3];
           tmp = (tmp >> 8) | (tmp << 24);
           tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >> 16) & 0xFF] << 16) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
-          tmp ^= rcon256[(rnd >> 1) - 1];
-        } else {
-          // Odd round: SubWord only (no RotWord, no rcon)
-          tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
-                ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
-                ((uint32_t)AES_ENC_SBOX[(tmp >> 16) & 0xFF] << 16) |
-                ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
+          tmp ^= rcon[rcon_idx];
+
+          uint32_t new_rk[4];
+          new_rk[0] = state[0] ^ tmp;
+          new_rk[1] = state[1] ^ new_rk[0];
+          new_rk[2] = state[2] ^ new_rk[1];
+          new_rk[3] = state[3] ^ new_rk[2];
         }
 
-        uint32_t new_rk[4];
-        new_rk[0] = state[0] ^ tmp;
-        new_rk[1] = state[1] ^ new_rk[0];
-        new_rk[2] = state[2] ^ new_rk[1];
-        new_rk[3] = state[3] ^ new_rk[2];
         for (int k = 0; k < 4; k++) state[k] = new_rk[k];
+        */
         break;
       }
     }
