@@ -1219,41 +1219,55 @@ void vaes_exec(vaes_op_t op, Decode *s) {
         for (int k = 0; k < 4; k++) state[k] = new_rk[k];
         break;
       }
-
       case VAES_OP_VAESKF2: {
-        /*
-        printf("VAES_OP_VAESKF2\n");
         static const uint8_t rcon[10] = {
           0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36
         };
-        uint8_t rnd = rnum & 0b1111 // take only 4 lsb
 
+        // Extract 4-bit round number from rnum
+        uint8_t rnd = rnum & 0xF;
+
+        // RISC-V Vector Crypto spec logic for bit 3 inversion:
+        // rnd is adjusted if outside range [2, 14]
         if (rnd < 2 || rnd > 14) {
-          rnd ^= 0x8;  // invert bit 3 per spec
+          rnd ^= 0x8;
         }
 
-        uint8_t rcon_idx = (rnd / 2) - 1;
+        uint32_t tmp = state[3];
 
         if (rnd % 2 == 0) {
-          // todo
-        } else {
-          uint32_t tmp = state[3];
-          tmp = (tmp >> 8) | (tmp << 24);
+          // Even round: SubWord only (NO RotWord, NO Rcon)
           tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >> 16) & 0xFF] << 16) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
-          tmp ^= rcon[rcon_idx];
+        } else {
+          // Odd round: RotWord + SubWord + Rcon
+          uint8_t rcon_idx = (rnd / 2) - 1;
 
-          uint32_t new_rk[4];
-          new_rk[0] = state[0] ^ tmp;
-          new_rk[1] = state[1] ^ new_rk[0];
-          new_rk[2] = state[2] ^ new_rk[1];
-          new_rk[3] = state[3] ^ new_rk[2];
+          // RotWord: rotate right by 8 bits (equivalent to rotate left by 24)
+          tmp = (tmp >> 8) | (tmp << 24);
+
+          // SubWord
+          tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
+                ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
+                ((uint32_t)AES_ENC_SBOX[(tmp >> 16) & 0xFF] << 16) |
+                ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
+
+          // Apply round constant
+          tmp ^= rcon[rcon_idx];
         }
 
-        for (int k = 0; k < 4; k++) state[k] = new_rk[k];
-        */
+        // Apply column XOR cascade
+        uint32_t new_rk[4];
+        new_rk[0] = state[0] ^ tmp;
+        new_rk[1] = state[1] ^ new_rk[0];
+        new_rk[2] = state[2] ^ new_rk[1];
+        new_rk[3] = state[3] ^ new_rk[2];
+
+        for (int k = 0; k < 4; k++) {
+          state[k] = new_rk[k];
+        }
         break;
       }
     }
