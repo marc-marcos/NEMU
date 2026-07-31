@@ -1233,29 +1233,36 @@ void vaes_exec(vaes_op_t op, Decode *s) {
           rnd ^= 0x8;
         }
 
-        uint32_t tmp = state[3];
+        uint32_t tmp = rk[3];
 
-        if (rnd % 2 == 0) {
+        printf("rnd: %d, tmp: 0x%08x\n", rnd, tmp);
+
+        if ((rnd & 0x1) == 1) {
           // Even round: SubWord only (NO RotWord, NO Rcon)
           tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >> 16) & 0xFF] << 16) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
+          printf("Even round: SubWord result: 0x%08x\n", tmp); 
         } else {
           // Odd round: RotWord + SubWord + Rcon
           uint8_t rcon_idx = (rnd / 2) - 1;
+          printf("Odd round: rcon_idx: %d, rcon value: 0x%02x\n", rcon_idx, rcon[rcon_idx]);
 
           // RotWord: rotate right by 8 bits (equivalent to rotate left by 24)
           tmp = (tmp >> 8) | (tmp << 24);
+          printf("RotWord result: 0x%08x\n", tmp);
 
           // SubWord
           tmp = ((uint32_t)AES_ENC_SBOX[(tmp >>  0) & 0xFF] <<  0) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >>  8) & 0xFF] <<  8) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >> 16) & 0xFF] << 16) |
                 ((uint32_t)AES_ENC_SBOX[(tmp >> 24) & 0xFF] << 24);
+          printf("SubWord result: 0x%08x\n", tmp);
 
           // Apply round constant
           tmp ^= rcon[rcon_idx];
+          printf("After Rcon: 0x%08x\n", tmp);
         }
 
         // Apply column XOR cascade
@@ -1264,6 +1271,8 @@ void vaes_exec(vaes_op_t op, Decode *s) {
         new_rk[1] = state[1] ^ new_rk[0];
         new_rk[2] = state[2] ^ new_rk[1];
         new_rk[3] = state[3] ^ new_rk[2];
+
+        printf("New round key: 0x%08x 0x%08x 0x%08x 0x%08x\n", new_rk[0], new_rk[1], new_rk[2], new_rk[3]);
 
         for (int k = 0; k < 4; k++) {
           state[k] = new_rk[k];
